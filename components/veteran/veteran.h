@@ -94,6 +94,9 @@ class VeteranComponent : public Component {
   void parse_packet(const uint8_t *data, size_t size);
 
   /// Номинальное напряжение батареи (V), используется для расчёта процента заряда.
+  /// Ключ ячейки NVS под пробег. Задаётся из Python по id компонента:
+  /// у каждого экземпляра он свой, иначе несколько колёс делят одну ячейку.
+  void set_mileage_pref_key(uint32_t key) { mileage_pref_key_ = key; }
   void set_nominal_voltage(float v) { nominal_voltage_ = v; }
   void set_cell_count(int n) { cell_count_ = n; }
   /// Смещение для кодирования напряжения в пакете зарядки (опционально, иначе 145.0).
@@ -164,6 +167,7 @@ class VeteranComponent : public Component {
     float total;
   };
   ESPPreferenceObject mileage_pref_;
+  uint32_t mileage_pref_key_{0};
   void save_mileage_();
 
   binary_sensor::BinarySensor *binary_sensor_charging_{nullptr};
