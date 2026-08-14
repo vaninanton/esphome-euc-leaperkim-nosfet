@@ -220,9 +220,24 @@ SINGLE_VETERAN_SCHEMA = cv.All(
 CONFIG_SCHEMA = cv.ensure_list(SINGLE_VETERAN_SCHEMA)
 
 
+def _mileage_pref_key(component_id) -> int:
+    """Стабильный ключ ячейки NVS под пробег — FNV-1a от id компонента.
+
+    Нужен свой на каждый экземпляр: при device_id имена сущностей не префиксуются,
+    поэтому object_id сенсора «Mileage total» одинаков у всех колёс и в качестве
+    ключа не годится — колёса начинают делить один сохранённый пробег.
+    """
+    h = 2166136261
+    for byte in str(component_id).encode():
+        h ^= byte
+        h = (h * 16777619) & 0xFFFFFFFF
+    return h
+
+
 async def _to_code_one(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
+    cg.add(var.set_mileage_pref_key(_mileage_pref_key(config[CONF_ID])))
 
     cg.add(var.set_nominal_voltage(config[CONF_NOMINAL_VOLTAGE]))
     cg.add(var.set_cell_count(config[CONF_CELL_COUNT]))

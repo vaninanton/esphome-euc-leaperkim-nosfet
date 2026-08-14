@@ -58,16 +58,25 @@ static void append_settings_chunk(std::vector<uint8_t> &out, const uint8_t *payl
 
 void VeteranComponent::setup() {
   // Восстанавливаем накопительный пробег из NVS, чтобы он не обнулялся при перезагрузке ESP
-  // (до первого переподключения к колесу). Ключ стабилен между перезагрузками: берём hash
-  // object_id сенсора Mileage total — у каждого устройства он свой, иначе фиксированный fallback.
-  uint32_t key = sensor_mileage_total_ != nullptr ? sensor_mileage_total_->get_object_id_hash()
-                                                   : fnv1_hash("veteran_mileage");
+  // (до первого переподключения к колесу). Ключ приходит из Python и построен по id
+  // компонента — он уникален для каждого экземпляра. Раньше ключом служил object_id_hash
+  // сенсора «Mileage total», но при device_id имена сущностей не префиксуются, object_id у
+  // всех колёс одинаковый — и три колеса делили одну ячейку NVS, показывая общий пробег.
+  uint32_t key = mileage_pref_key_ != 0
+                     ? mileage_pref_key_
+                     : (sensor_mileage_total_ != nullptr ? sensor_mileage_total_->get_object_id_hash()
+                                                         : fnv1_hash("veteran_mileage"));
   mileage_pref_ = global_preferences->make_preference<MileagePrefs>(key);
   MileagePrefs stored{};
   if (mileage_pref_.load(&stored)) {
     euc_.mileage_current = stored.current;
     euc_.mileage_total = stored.total;
-    publish_state_from_euc();
+    // Публикуем только пробег. Полный publish_state_from_euc() разослал бы по всем сенсорам
+    // пустую структуру euc_, и у неподключённого колеса вместо «нет данных» появлялись бы нули.
+    if (sensor_mileage_current_ != nullptr)
+      sensor_mileage_current_->publish_state(euc_.mileage_current);
+    if (sensor_mileage_total_ != nullptr)
+      sensor_mileage_total_->publish_state(euc_.mileage_total);
   }
 }
 
