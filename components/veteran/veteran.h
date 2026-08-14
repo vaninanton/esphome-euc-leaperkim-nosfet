@@ -36,8 +36,12 @@ constexpr size_t SETTINGS_HEADLIGHT_OFFSET = 47;
 constexpr size_t SETTINGS_LOW_POWER_OFFSET = 60;
 constexpr size_t SETTINGS_HIGH_SPEED_OFFSET = 61;
 constexpr size_t SETTINGS_CUT_OFF_OFFSET = 62;
-constexpr size_t SETTINGS_CHARGE_V_OFFSET = 63;
+// Байт 64 — тот же, что мы отправляем командой 0x1D: десятые вольта поверх charge_voltage_base.
+// Смещение 63 — это НЕ старший байт напряжения, а key tone (громкость кнопок, 0–100%).
+constexpr size_t SETTINGS_MAX_CHARGE_V_OFFSET = 64;
 constexpr size_t SETTINGS_THO_RA_OFFSET = 66;
+// Диапазон байта максимального напряжения зарядки: 0–120 (ползунок официального приложения).
+constexpr uint8_t CHARGE_VOLTAGE_BYTE_MAX = 120;
 constexpr size_t SETTINGS_MIN_SIZE = 67;
 }  // namespace proto
 
@@ -94,8 +98,6 @@ class VeteranComponent : public Component {
   void set_cell_count(int n) { cell_count_ = n; }
   /// Смещение для кодирования напряжения в пакете зарядки (опционально, иначе 145.0).
   void set_charge_voltage_offset(float v) { charge_voltage_offset_ = v; }
-  /// Смещение для декодирования charging_stop_voltage из входящих пакетов (682 для Lynx, 0 для Nosfet).
-  void set_charge_stop_voltage_offset(float v) { charge_stop_voltage_offset_ = v; }
 
   /// Процент заряда по напряжению (0–100). Линейная интерполяция между v_empty и v_full.
   float compute_battery_percentage(uint16_t voltage_raw) const;
@@ -106,6 +108,9 @@ class VeteranComponent : public Component {
   std::vector<uint8_t> get_headlight_on_packet() const;
   /// Пакет BLE для выключения фары. Два чанка 9+4 CRC, итого 26 байт.
   std::vector<uint8_t> get_headlight_off_packet() const;
+  /// Пакет BLE сброса счётчика поездки. Два чанка 7+4 и 9+4 CRC, итого 24 байта.
+  /// Опкод 0x0D как у фары, но байт 5 = 0x00 вместо 0x01.
+  std::vector<uint8_t> get_clear_meter_packet() const;
 
   // Сеттеры сущностей (все опциональны в YAML — указатели могут быть nullptr)
   void set_binary_sensor_charging(binary_sensor::BinarySensor *s) { binary_sensor_charging_ = s; }
@@ -149,8 +154,9 @@ class VeteranComponent : public Component {
 
   float nominal_voltage_{151.2f};
   size_t cell_count_{36};
+  // Базовое напряжение (charge_voltage_base): и для отправки команды 0x1D, и для чтения байта 64.
+  // У Leaperkim приходит в Settings[65]; у Nosfet там другое поле — задаётся конфигом.
   float charge_voltage_offset_{145.0f};
-  float charge_stop_voltage_offset_{682.0f};
 
   // Накопительный пробег переживает перезагрузку ESP: храним в NVS и восстанавливаем в setup().
   struct MileagePrefs {

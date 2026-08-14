@@ -133,7 +133,6 @@ def _expand_id_prefix(config):
 CONF_NOMINAL_VOLTAGE = "nominal_voltage"
 CONF_CELL_COUNT = "cell_count"
 CONF_CHARGE_VOLTAGE_OFFSET = "charge_voltage_offset"
-CONF_CHARGE_STOP_VOLTAGE_OFFSET = "charge_stop_voltage_offset"
 CONF_SORTING_GROUP_ID = "sorting_group_id"
 # Дефолты web_server для веб-интерфейса: (ключ конфига группы, sorting_weight). Заполняется при наличии sorting_group_id.
 WEB_SERVER_DEFAULTS = {
@@ -192,7 +191,6 @@ SINGLE_VETERAN_SCHEMA = cv.All(
         cv.Optional(CONF_NOMINAL_VOLTAGE, default=151.2): cv.float_range(90.0, 200.0),
         cv.Optional(CONF_CELL_COUNT, default=36): cv.int_range(min=1, max=42),
         cv.Optional(CONF_CHARGE_VOLTAGE_OFFSET): cv.float_range(100.0, 180.0),
-        cv.Optional(CONF_CHARGE_STOP_VOLTAGE_OFFSET, default=682): cv.float_range(-100.0, 1000.0),
         cv.Optional("max_charging_voltage_id"): cv.use_id(number.Number),
         cv.Optional("switch_lights_id"): cv.use_id(switch.Switch),
         **{
@@ -230,7 +228,6 @@ async def _to_code_one(config):
     cg.add(var.set_cell_count(config[CONF_CELL_COUNT]))
     if CONF_CHARGE_VOLTAGE_OFFSET in config:
         cg.add(var.set_charge_voltage_offset(config[CONF_CHARGE_VOLTAGE_OFFSET]))
-    cg.add(var.set_charge_stop_voltage_offset(config[CONF_CHARGE_STOP_VOLTAGE_OFFSET]))
 
     disabled = config.get(CONF_DISABLED_ENTITIES) or []
 

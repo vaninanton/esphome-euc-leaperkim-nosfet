@@ -81,7 +81,6 @@ void VeteranComponent::dump_config() {
   ESP_LOGCONFIG(TAG, "  Nominal voltage: %.1f V", nominal_voltage_);
   ESP_LOGCONFIG(TAG, "  Cell count: %zu", cell_count_);
   ESP_LOGCONFIG(TAG, "  Charge voltage offset: %.1f", charge_voltage_offset_);
-  ESP_LOGCONFIG(TAG, "  Charge stop voltage offset: %.1f", charge_stop_voltage_offset_);
 }
 
 /// Обрабатывает очередь пакетов: parse_packet → publish_state_from_euc (throttled).
@@ -185,7 +184,8 @@ void VeteranComponent::parse_common_payload(const uint8_t *data, size_t size) {
   // Сохраняем накопительный пробег в NVS при изменении (write батчится самим ESPHome).
   if (euc_.mileage_current != prev_current || euc_.mileage_total != prev_total)
     save_mileage_();
-  euc_.temperature_motor = read_u16_be(p + 14) / 100.0f;
+  // Знаковое: ниже нуля беззнаковое чтение даёт мусор (-5 °C = 0xFE0C -> +650.36 °C).
+  euc_.temperature_motor = read_s16_be(p + 14) / 100.0f;
   euc_.auto_off = read_u16_be(p + 16);
   euc_.charging = data[COMMON_PAYLOAD_OFFSET + 19] == 0x01;
 
@@ -203,7 +203,7 @@ void VeteranComponent::parse_extended_payload(const uint8_t *data, size_t size) 
     case SUBTYPE_LIVE:
     case SUBTYPE_LIVE_ALT:
       if (size >= LIVE_SIZE) {
-        euc_.temperature_controller = read_u16_be(data + LIVE_TEMP_CTRL_OFFSET) / 100.0f;
+        euc_.temperature_controller = read_s16_be(data + LIVE_TEMP_CTRL_OFFSET) / 100.0f;
         euc_.bms.left.current = read_s16_be(data + LIVE_BMS_LEFT_CURRENT_OFFSET) / -100.0f;
         euc_.bms.right.current = read_s16_be(data + LIVE_BMS_RIGHT_CURRENT_OFFSET) / -100.0f;
         // headlight_level из LIVE не читаем — байт 70 является младшим байтом bms_left_current
@@ -255,7 +255,7 @@ void VeteranComponent::parse_bms_temps_and_cells(const uint8_t *data, size_t siz
   if (size < BMS_TEMPS_BASE + BMSBlockData::NUM_TEMPS * 2 + NUM_LAST_CELLS * 2)
     return;
   for (size_t i = 0; i < BMSBlockData::NUM_TEMPS; i++)
-    bms.temps[i] = read_u16_be(data + BMS_TEMPS_BASE + i * 2) / 100.0f;
+    bms.temps[i] = read_s16_be(data + BMS_TEMPS_BASE + i * 2) / 100.0f;
   for (size_t i = 0; i < NUM_LAST_CELLS; i++)
     bms.cells[30 + i] = read_u16_be(data + BMS_CELLS_31_BASE + i * 2) / 1000.0f;
   // 42S: при длине пакета ≥ 83 байт — ячейки 37–42
@@ -278,7 +278,11 @@ void VeteranComponent::parse_settings_subtype(const uint8_t *data, size_t size) 
     euc_.high_speed_mode = data[SETTINGS_HIGH_SPEED_OFFSET] == 0x01;
   euc_.cut_off_angle = data[SETTINGS_CUT_OFF_OFFSET];
   euc_.tho_ra = data[SETTINGS_THO_RA_OFFSET];
-  euc_.charging_stop_voltage = (uint16_t)(read_u16_be(data + SETTINGS_CHARGE_V_OFFSET) + (int)charge_stop_voltage_offset_);
+  // Симметрично записи (0x1D): значимый байт один — тот же, что мы отправляем.
+  // Прежняя формула read_u16_be(63) + эмпирический offset давала верный результат случайно:
+  // offset был равен base*10 − data[63]*256, где data[63] — key tone, к напряжению не относящийся.
+  euc_.charging_stop_voltage =
+      (uint16_t)(charge_voltage_offset_ * 10.0f + data[SETTINGS_MAX_CHARGE_V_OFFSET]);
 }
 
 /// Синхронизирует euc_ с сенсорами: voltage, mileage, temps, BMS, headlight, режимы и т.д.
@@ -337,7 +341,9 @@ void VeteranComponent::publish_state_from_euc() {
 
 /// Логирует исходящий BLE-пакет (label, размер, hex).
 static void log_ble_out(const char *label, const std::vector<uint8_t> &packet) {
-  ESP_LOGD(TAG, "BLE out [%s] size=%zu hex=%s", label, packet.size(), format_hex_pretty(packet).c_str());
+  // Уровень INFO, а не DEBUG: в конфигах стоит logger.level=INFO, а ESPHome вырезает DEBUG
+  // на компиляции — исходящие команды тогда не видно вовсе, и проверить нечего.
+  ESP_LOGI(TAG, "BLE out [%s] size=%zu hex=%s", label, packet.size(), format_hex_pretty(packet).c_str());
 }
 
 /// Формирует пакет включения фары: два чанка 4C6B/4C64 + CRC.
@@ -359,6 +365,24 @@ std::vector<uint8_t> VeteranComponent::get_headlight_off_packet() const {
   out.reserve(26);
   append_settings_chunk(out, chunk1, 9);
   append_settings_chunk(out, chunk2, 9);
+  return out;
+}
+
+/// Формирует пакет сброса счётчика поездки: два чанка 4C6B/4C64 + CRC, итого 24 байта.
+/// Опкод тот же 0x0D, что у фары, но байт 5 = 0x00 (у фары 0x01) — это отличает команду
+/// «сбросить счётчик» от записи настройки. Legacy-чанк короткий (7 байт, без padding).
+/// Источник: официальное приложение com.laoniao.leaperkim v1.4.8, BtManager.java:76,85
+/// (sendBytesDataCombine — приложение шлёт обе вариации подряд), извлечено FreeWheel.
+/// Прежняя реализация слала ASCII "CLEARMETER" из устаревшего семейства WheelLog —
+/// на живом Lynx (прошивка 5.0.13) колесо её проигнорировало.
+std::vector<uint8_t> VeteranComponent::get_clear_meter_packet() const {
+  const uint8_t chunk1[7] = {0x4C, 0x6B, 0x41, 0x70, 0x0D, 0x00, 0x01};
+  const uint8_t chunk2[9] = {0x4C, 0x64, 0x41, 0x70, 0x0D, 0x00, 0x02, 0x80, 0x01};
+  std::vector<uint8_t> out;
+  out.reserve(24);
+  append_settings_chunk(out, chunk1, 7);
+  append_settings_chunk(out, chunk2, 9);
+  log_ble_out("clear_meter", out);
   return out;
 }
 
@@ -384,7 +408,7 @@ std::vector<uint8_t> VeteranComponent::get_charge_packet(float voltage) {
     0x00
   };
   float v = (voltage - charge_voltage_offset_) * 10.0f;
-  int clamped = (v < 0) ? 0 : ((v > 255) ? 255 : (int)(v + 0.5f));
+  int clamped = (v < 0) ? 0 : ((v > CHARGE_VOLTAGE_BYTE_MAX) ? CHARGE_VOLTAGE_BYTE_MAX : (int)(v + 0.5f));
   payload[24] = (uint8_t)clamped;
   std::vector<uint8_t> out;
   out.reserve(29);
