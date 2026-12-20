@@ -133,6 +133,9 @@ void VeteranComponent::clear_realtime_data() {
   ble_buffer_.clear();
   packet_queue_.clear();
   last_publish_ms_ = 0;
+  // Колесо отключено: напряжение, заряд, токи и температуры — «неизвестно», а не 0.
+  // Иначе после каждой поездки история и статистика HA падали до нуля.
+  has_live_data_ = false;
   publish_state_from_euc();
 }
 
@@ -176,6 +179,7 @@ void VeteranComponent::parse_packet(const uint8_t *data, size_t size) {
     return;
 
   parse_common_payload(data, size);
+  has_live_data_ = true;
 
   if (euc_.modelVersion >= 5 && size >= EXTENDED_MIN_SIZE)
     parse_extended_payload(data, size);
@@ -296,27 +300,29 @@ void VeteranComponent::parse_settings_subtype(const uint8_t *data, size_t size) 
 
 /// Синхронизирует euc_ с сенсорами: voltage, mileage, temps, BMS, headlight, режимы и т.д.
 void VeteranComponent::publish_state_from_euc() {
+  // Значения, которые есть только при подключённом колесе; без данных — NAN («неизвестно» в HA)
+  const bool live = has_live_data_;
   if (sensor_voltage_ != nullptr)
-    sensor_voltage_->publish_state(euc_.voltage / 100.0f);
+    sensor_voltage_->publish_state(live ? euc_.voltage / 100.0f : NAN);
   if (sensor_mileage_current_ != nullptr)
     sensor_mileage_current_->publish_state(euc_.mileage_current);
   if (sensor_mileage_total_ != nullptr)
     sensor_mileage_total_->publish_state(euc_.mileage_total);
   if (sensor_temperature_motor_ != nullptr)
-    sensor_temperature_motor_->publish_state(euc_.temperature_motor);
+    sensor_temperature_motor_->publish_state(live ? euc_.temperature_motor : NAN);
   if (sensor_auto_off_ != nullptr)
-    sensor_auto_off_->publish_state(euc_.auto_off < AUTO_OFF_DISABLED_THRESHOLD ? (float)euc_.auto_off : NAN);
+    sensor_auto_off_->publish_state(live && euc_.auto_off < AUTO_OFF_DISABLED_THRESHOLD ? (float) euc_.auto_off : NAN);
   if (binary_sensor_charging_ != nullptr)
     binary_sensor_charging_->publish_state(euc_.charging);
   if (text_sensor_firmware_version_ != nullptr)
     text_sensor_firmware_version_->publish_state(euc_.firmware_version);
   if (sensor_battery_percentage_ != nullptr)
-    sensor_battery_percentage_->publish_state(compute_battery_percentage(euc_.voltage));
+    sensor_battery_percentage_->publish_state(live ? compute_battery_percentage(euc_.voltage) : NAN);
 
   if (sensor_bms_left_current_ != nullptr)
-    sensor_bms_left_current_->publish_state(euc_.bms.left.current);
+    sensor_bms_left_current_->publish_state(live ? euc_.bms.left.current : NAN);
   if (sensor_bms_right_current_ != nullptr)
-    sensor_bms_right_current_->publish_state(euc_.bms.right.current);
+    sensor_bms_right_current_->publish_state(live ? euc_.bms.right.current : NAN);
   // Publish only the hottest sensor per BMS side instead of all six.
   const BMSBlockData *bms_sides[2] = {&euc_.bms.left, &euc_.bms.right};
   for (size_t side = 0; side < 2; side++) {
@@ -325,14 +331,14 @@ void VeteranComponent::publish_state_from_euc() {
     float max_temp = bms_sides[side]->temps[0];
     for (size_t i = 1; i < BMSBlockData::NUM_TEMPS; i++)
       max_temp = std::max(max_temp, bms_sides[side]->temps[i]);
-    bms_temp_sensors_[side]->publish_state(max_temp);
+    bms_temp_sensors_[side]->publish_state(live ? max_temp : NAN);
   }
   if (sensor_power_ != nullptr) {
     float power = euc_.voltage * (euc_.bms.left.current + euc_.bms.right.current) / 100.0f;
-    sensor_power_->publish_state(power);
+    sensor_power_->publish_state(live ? power : NAN);
   }
   if (sensor_temperature_controller_ != nullptr)
-    sensor_temperature_controller_->publish_state(euc_.temperature_controller);
+    sensor_temperature_controller_->publish_state(live ? euc_.temperature_controller : NAN);
 
   if (switch_lights_ != nullptr)
     switch_lights_->publish_state(euc_.headlight);
@@ -352,7 +358,11 @@ void VeteranComponent::publish_state_from_euc() {
 static void log_ble_out(const char *label, const std::vector<uint8_t> &packet) {
   // Уровень INFO, а не DEBUG: в конфигах стоит logger.level=INFO, а ESPHome вырезает DEBUG
   // на компиляции — исходящие команды тогда не видно вовсе, и проверить нечего.
-  ESP_LOGI(TAG, "BLE out [%s] size=%zu hex=%s", label, packet.size(), format_hex_pretty(packet).c_str());
+  // format_hex_pretty(std::vector) убрали из ESPHome (2026.12): форматируем в буфер на стеке.
+  // Исходящие команды короче 64 байт; длиннее — хвост обрезается.
+  char hex[format_hex_pretty_size(64)];
+  format_hex_pretty_to(hex, packet.data(), packet.size(), '.');
+  ESP_LOGI(TAG, "BLE out [%s] size=%zu hex=%s", label, packet.size(), hex);
 }
 
 /// Формирует пакет включения фары: два чанка 4C6B/4C64 + CRC.

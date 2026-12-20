@@ -203,6 +203,10 @@ class VeteranComponent : public Component {
   /// Парсит sub-type 0x08 Settings: фара, low_power, high_speed, cut_off, tho_ra, charging_stop_voltage.
   void parse_settings_subtype(const uint8_t *data, size_t size);
 
+  /// true после первого разобранного пакета, false после clear_realtime_data(): без данных
+  /// realtime-сенсоры публикуют NAN, а не нули из пустой euc_.
+  bool has_live_data_{false};
+
   /// Копирует euc_ в сенсоры и бинарные сенсоры; вызывается после parse_packet и clear_realtime_data.
   void publish_state_from_euc();
 
