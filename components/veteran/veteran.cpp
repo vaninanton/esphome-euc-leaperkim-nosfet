@@ -37,6 +37,10 @@ static inline uint16_t read_u16_be(const uint8_t *p) {
 static inline int16_t read_s16_be(const uint8_t *p) {
   return (int16_t)read_u16_be(p);
 }
+/// s16 BE с делителем; 0x8080 — «поле не поддерживается» → NAN.
+static inline float read_s16_scaled(const uint8_t *p, float divisor) {
+  return read_u16_be(p) == 0x8080 ? NAN : read_s16_be(p) / divisor;
+}
 static inline uint32_t read_u32_mid_le(const uint8_t *p) {
   return ((uint32_t)p[2] << 24) | ((uint32_t)p[3] << 16) | ((uint32_t)p[0] << 8) | p[1];
 }
@@ -187,7 +191,8 @@ void VeteranComponent::parse_packet(const uint8_t *data, size_t size) {
 
 /// Парсит общий блок (offset 4–35): voltage, speed, mileage, temps, charging, fw и т.д.
 void VeteranComponent::parse_common_payload(const uint8_t *data, size_t size) {
-  (void)size;
+  if (size >= EXTENDED_MIN_SIZE)
+    euc_.battery_current = read_s16_scaled(data + BATTERY_CURRENT_OFFSET, 10.0f);
   const uint8_t *p = data + COMMON_PAYLOAD_OFFSET;
   euc_.voltage = read_u16_be(p + 0);
   float prev_current = euc_.mileage_current;
@@ -198,7 +203,7 @@ void VeteranComponent::parse_common_payload(const uint8_t *data, size_t size) {
   if (euc_.mileage_current != prev_current || euc_.mileage_total != prev_total)
     save_mileage_();
   // Знаковое: ниже нуля беззнаковое чтение даёт мусор (-5 °C = 0xFE0C -> +650.36 °C).
-  euc_.temperature_motor = read_s16_be(p + 14) / 100.0f;
+  euc_.temperature_imu = read_s16_be(p + 14) / 100.0f;
   euc_.auto_off = read_u16_be(p + 16);
   euc_.charging = data[COMMON_PAYLOAD_OFFSET + 19] == 0x01;
 
@@ -217,6 +222,8 @@ void VeteranComponent::parse_extended_payload(const uint8_t *data, size_t size) 
     case SUBTYPE_LIVE_ALT:
       if (size >= LIVE_SIZE) {
         euc_.temperature_controller = read_s16_be(data + LIVE_TEMP_CTRL_OFFSET) / 100.0f;
+        euc_.temperature_chip = read_s16_scaled(data + LIVE_TEMP_CHIP_OFFSET, 100.0f);
+        euc_.charge_current = read_s16_scaled(data + LIVE_CHARGE_CURRENT_OFFSET, 10.0f);
         euc_.bms.left.current = read_s16_be(data + LIVE_BMS_LEFT_CURRENT_OFFSET) / -100.0f;
         euc_.bms.right.current = read_s16_be(data + LIVE_BMS_RIGHT_CURRENT_OFFSET) / -100.0f;
         // headlight_level из LIVE не читаем — байт 70 является младшим байтом bms_left_current
@@ -228,6 +235,9 @@ void VeteranComponent::parse_extended_payload(const uint8_t *data, size_t size) 
       break;
     case SUBTYPE_BMS_LEFT_CELLS_16_30:
       parse_bms_cells(data, size, BMS_CELLS_BASE, euc_.bms.left, 15, 15);
+      // Процент считает само колесо; 0x80 («не поддерживается») тоже больше 100.
+      if (size > BMS_LEFT_2_SOC_OFFSET)
+        euc_.battery_soc = data[BMS_LEFT_2_SOC_OFFSET] <= 100 ? data[BMS_LEFT_2_SOC_OFFSET] : NAN;
       break;
     case SUBTYPE_BMS_LEFT_TEMPS_CELLS_31_36:
       parse_bms_temps_and_cells(data, size, euc_.bms.left, 0);
@@ -308,8 +318,8 @@ void VeteranComponent::publish_state_from_euc() {
     sensor_mileage_current_->publish_state(euc_.mileage_current);
   if (sensor_mileage_total_ != nullptr)
     sensor_mileage_total_->publish_state(euc_.mileage_total);
-  if (sensor_temperature_motor_ != nullptr)
-    sensor_temperature_motor_->publish_state(live ? euc_.temperature_motor : NAN);
+  if (sensor_temperature_imu_ != nullptr)
+    sensor_temperature_imu_->publish_state(live ? euc_.temperature_imu : NAN);
   if (sensor_auto_off_ != nullptr)
     sensor_auto_off_->publish_state(live && euc_.auto_off < AUTO_OFF_DISABLED_THRESHOLD ? (float) euc_.auto_off : NAN);
   if (binary_sensor_charging_ != nullptr)
@@ -318,6 +328,15 @@ void VeteranComponent::publish_state_from_euc() {
     text_sensor_firmware_version_->publish_state(euc_.firmware_version);
   if (sensor_battery_percentage_ != nullptr)
     sensor_battery_percentage_->publish_state(live ? compute_battery_percentage(euc_.voltage) : NAN);
+
+  if (sensor_battery_soc_ != nullptr)
+    sensor_battery_soc_->publish_state(euc_.battery_soc);
+  if (sensor_battery_current_ != nullptr)
+    sensor_battery_current_->publish_state(euc_.battery_current);
+  if (sensor_charge_current_ != nullptr)
+    sensor_charge_current_->publish_state(euc_.charge_current);
+  if (sensor_temperature_chip_ != nullptr)
+    sensor_temperature_chip_->publish_state(euc_.temperature_chip);
 
   if (sensor_bms_left_current_ != nullptr)
     sensor_bms_left_current_->publish_state(live ? euc_.bms.left.current : NAN);

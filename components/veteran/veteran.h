@@ -1,6 +1,7 @@
 // Copyright 2025 <Tony V>
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <deque>
 #include <vector>
@@ -22,12 +23,16 @@ constexpr size_t LENGTH_BYTE_OFFSET = 3;
 // Длина пакета = HEADER_SIZE + 1 + length_byte (length_byte = payload + 4 байта CRC)
 constexpr size_t COMMON_PAYLOAD_OFFSET = 4;
 constexpr size_t COMMON_PAYLOAD_SIZE = 32;
+constexpr size_t BATTERY_CURRENT_OFFSET = 38;
 constexpr size_t EXTENDED_SUBTYPE_OFFSET = 46;
 constexpr size_t EXTENDED_MIN_SIZE = 47;
 constexpr size_t LIVE_SIZE = 77;
 constexpr size_t LIVE_TEMP_CTRL_OFFSET = 59;
+constexpr size_t LIVE_TEMP_CHIP_OFFSET = 61;
+constexpr size_t LIVE_CHARGE_CURRENT_OFFSET = 63;
 constexpr size_t LIVE_BMS_LEFT_CURRENT_OFFSET = 69;
 constexpr size_t LIVE_BMS_RIGHT_CURRENT_OFFSET = 71;
+constexpr size_t BMS_LEFT_2_SOC_OFFSET = 50;  // только в странице 0x02
 constexpr size_t BMS_CELLS_BASE = 53;
 constexpr size_t BMS_TEMPS_BASE = 47;
 constexpr size_t BMS_CELLS_31_BASE = 59;
@@ -68,7 +73,12 @@ struct EUCData {
   float mileage_current{};
   float mileage_total{};
   float temperature_controller{};
-  float temperature_motor{};
+  float temperature_imu{};
+  // NAN, пока колесо не прислало страницу с этим полем: страницы приходят по очереди.
+  float battery_current{NAN};
+  float battery_soc{NAN};
+  float charge_current{NAN};
+  float temperature_chip{NAN};
   uint16_t auto_off{};  // секунды; 0xFFFF/900+ = выключено
   uint16_t charging_stop_voltage{};
   uint16_t cut_off_angle{};
@@ -122,13 +132,17 @@ class VeteranComponent : public Component {
   void set_binary_sensor_low_power_mode(binary_sensor::BinarySensor *s) { binary_sensor_low_power_mode_ = s; }
   void set_sensor_auto_off(sensor::Sensor *s) { sensor_auto_off_ = s; }
   void set_sensor_battery_percentage(sensor::Sensor *s) { sensor_battery_percentage_ = s; }
+  void set_sensor_battery_soc(sensor::Sensor *s) { sensor_battery_soc_ = s; }
+  void set_sensor_battery_current(sensor::Sensor *s) { sensor_battery_current_ = s; }
+  void set_sensor_charge_current(sensor::Sensor *s) { sensor_charge_current_ = s; }
+  void set_sensor_temperature_chip(sensor::Sensor *s) { sensor_temperature_chip_ = s; }
   void set_sensor_bms_left_current(sensor::Sensor *s) { sensor_bms_left_current_ = s; }
   void set_sensor_bms_right_current(sensor::Sensor *s) { sensor_bms_right_current_ = s; }
   void set_sensor_mileage_current(sensor::Sensor *s) { sensor_mileage_current_ = s; }
   void set_sensor_mileage_total(sensor::Sensor *s) { sensor_mileage_total_ = s; }
   void set_sensor_power(sensor::Sensor *s) { sensor_power_ = s; }
   void set_sensor_temperature_controller(sensor::Sensor *s) { sensor_temperature_controller_ = s; }
-  void set_sensor_temperature_motor(sensor::Sensor *s) { sensor_temperature_motor_ = s; }
+  void set_sensor_temperature_imu(sensor::Sensor *s) { sensor_temperature_imu_ = s; }
   void set_sensor_tho_ra(sensor::Sensor *s) { sensor_tho_ra_ = s; }
   void set_sensor_voltage(sensor::Sensor *s) { sensor_voltage_ = s; }
   void set_text_sensor_firmware_version(text_sensor::TextSensor *s) { text_sensor_firmware_version_ = s; }
@@ -176,13 +190,17 @@ class VeteranComponent : public Component {
   binary_sensor::BinarySensor *binary_sensor_low_power_mode_{nullptr};
   sensor::Sensor *sensor_auto_off_{nullptr};
   sensor::Sensor *sensor_battery_percentage_{nullptr};
+  sensor::Sensor *sensor_battery_soc_{nullptr};
+  sensor::Sensor *sensor_battery_current_{nullptr};
+  sensor::Sensor *sensor_charge_current_{nullptr};
+  sensor::Sensor *sensor_temperature_chip_{nullptr};
   sensor::Sensor *sensor_bms_left_current_{nullptr};
   sensor::Sensor *sensor_bms_right_current_{nullptr};
   sensor::Sensor *sensor_mileage_current_{nullptr};
   sensor::Sensor *sensor_mileage_total_{nullptr};
   sensor::Sensor *sensor_power_{nullptr};
   sensor::Sensor *sensor_temperature_controller_{nullptr};
-  sensor::Sensor *sensor_temperature_motor_{nullptr};
+  sensor::Sensor *sensor_temperature_imu_{nullptr};
   sensor::Sensor *sensor_tho_ra_{nullptr};
   sensor::Sensor *sensor_voltage_{nullptr};
   // [0] = left BMS max temp, [1] = right BMS max temp
